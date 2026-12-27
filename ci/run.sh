@@ -23,7 +23,9 @@ mkdir -p "${work}/sources" "${work}/packages"
 
 args=(run --rm -v "${ci}:/ci:ro")
 case "$step" in
-sources) args+=(-v "${work}/sources:/out") ;;
+# the read-only workflow token, for update-pins.sh's GitHub API call; only
+# here, never in the build container that runs upstream code
+sources) args+=(-v "${work}/sources:/out" -e GITHUB_TOKEN) ;;
 build)   args+=(-v "${work}/sources:/in:ro" -v "${work}/packages:/out") ;;
 # -e NAME passes the variable through only when it is set here
 publish) args+=(-v "${work}/sources:/in:ro" -e AUR_SSH_PRIVATE_KEY -e AUR_GIT_NAME -e AUR_GIT_EMAIL) ;;
