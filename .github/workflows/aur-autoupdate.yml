@@ -1,0 +1,139 @@
+name: AUR auto-update
+
+# Every few hours: for each package, compare the AUR version with the latest
+# upstream GitHub release and, when upstream is newer, run the package's own
+# `make sources`, build it, `make test` it, and `make publish` it to the AUR.
+# Run it by hand to update one package, force a version or pkgrel, or try an
+# update without publishing it (dry run).
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to update
+        type: choice
+        default: all
+        options:
+          - all
+          - grafana-alloy-bin
+          - rune-ide
+          - rune-ide-bin
+          - strata-app
+      pkgver:
+        description: pkgver to package (default the latest upstream release)
+        type: string
+        required: false
+      pkgrel:
+        description: pkgrel (default 1 for a new pkgver; set it to rebuild the same pkgver)
+        type: string
+        required: false
+      dry_run:
+        description: Build and test, but don't publish to the AUR
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: ${{ matrix.pkgname }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    # never two runs publishing the same package at once
+    concurrency:
+      group: aur-${{ matrix.pkgname }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pkgname: grafana-alloy-bin
+            upstream: grafana/alloy
+          - pkgname: rune-ide
+            upstream: unstablebuild/rune
+          - pkgname: rune-ide-bin
+            upstream: unstablebuild/rune
+          - pkgname: strata-app
+            upstream: Niko1221/Strata
+            # Rust + Node + Python build: needs the disk space back
+            big: true
+    env:
+      PKGNAME: ${{ matrix.pkgname }}
+      WORK_DIR: ${{ github.workspace }}/_work
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check for a new release
+        id: check
+        env:
+          UPSTREAM: ${{ matrix.upstream }}
+          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_PKGVER: ${{ inputs.pkgver }}
+          INPUT_PKGREL: ${{ inputs.pkgrel }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$INPUT_PACKAGE" ] && [ "$INPUT_PACKAGE" != all ] && [ "$INPUT_PACKAGE" != "$PKGNAME" ]; then
+            echo "Not selected"
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ci/check.sh "$PKGNAME" "$UPSTREAM" "$INPUT_PKGVER" "$INPUT_PKGREL"
+
+      - name: Free disk space
+        if: steps.check.outputs.update == 'true' && matrix.big
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          docker image prune --all --force
+          df -h /
+
+      - name: Update sources (make sources)
+        if: steps.check.outputs.update == 'true'
+        env:
+          PKGVER: ${{ steps.check.outputs.pkgver }}
+          PKGREL: ${{ steps.check.outputs.pkgrel }}
+        run: ci/run.sh sources "$PKGNAME" "$PKGVER" "$PKGREL"
+
+      - name: Build and test (makepkg, namcap, make test)
+        if: steps.check.outputs.update == 'true'
+        run: ci/run.sh build "$PKGNAME"
+
+      - name: Upload the update and packages
+        if: always() && steps.check.outputs.update == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.pkgname }}-${{ steps.check.outputs.pkgver }}-${{ steps.check.outputs.pkgrel }}
+          path: _work/${{ matrix.pkgname }}/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish to the AUR (make publish)
+        if: steps.check.outputs.update == 'true' && !inputs.dry_run
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_GIT_NAME: ${{ vars.AUR_GIT_NAME }}
+          AUR_GIT_EMAIL: ${{ vars.AUR_GIT_EMAIL }}
+        run: ci/run.sh publish "$PKGNAME"
+
+      - name: Summary
+        if: always()
+        env:
+          CURRENT: ${{ steps.check.outputs.current }}
+          TARGET: ${{ steps.check.outputs.pkgver }}-${{ steps.check.outputs.pkgrel }}
+          UPDATE: ${{ steps.check.outputs.update }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$CURRENT" ] && [ "$UPDATE" = false ]; then
+            result="not selected"
+          elif [ "$UPDATE" != true ]; then
+            result="up to date (${CURRENT:-check failed})"
+          elif [ "$DRY_RUN" = true ]; then
+            result="${CURRENT} → ${TARGET}: dry run, ${STATUS}"
+          else
+            result="${CURRENT} → ${TARGET}: ${STATUS}"
+          fi
+          echo "**${PKGNAME}**: ${result}" >> "$GITHUB_STEP_SUMMARY"
