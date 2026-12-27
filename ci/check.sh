@@ -4,8 +4,7 @@
 #   check.sh <pkgname> <upstream owner/repo> [pkgver] [pkgrel]
 #
 # Compares the version on the AUR with the latest upstream GitHub release (or
-# with the pkgver/pkgrel given, for a manual run). Prints key=value lines, and
-# appends them to $GITHUB_OUTPUT when it is set:
+# with the pkgver/pkgrel given, for a manual run). Prints key=value lines:
 #
 #   current=<AUR pkgver-pkgrel>  pkgver=<target>  pkgrel=<target>  update=true|false
 #
@@ -26,6 +25,8 @@ gh_api() {
 current=$(curl -fsSL --retry 3 "https://aur.archlinux.org/rpc/v5/info?arg%5B%5D=${pkgname}" \
     | jq -r '.results[0].Version // empty')
 [ -n "$current" ] || die "${pkgname} not found on the AUR"
+# like the target below, it's passed on as job outputs: only a plain version
+[[ $current =~ ^[A-Za-z0-9._+~]+-[0-9]+(\.[0-9]+)?$ ]] || die "refusing AUR version '${current}'"
 current_ver=${current%-*} current_rel=${current##*-}
 
 if [ -n "$want_ver" ]; then
@@ -61,11 +62,4 @@ else
 fi
 
 echo "==> ${pkgname}: AUR ${current}, target ${target}, update ${update}" >&2
-out="current=${current}
-pkgver=${pkgver}
-pkgrel=${pkgrel}
-update=${update}"
-echo "$out"
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    echo "$out" >> "$GITHUB_OUTPUT"
-fi
+printf 'current=%s\npkgver=%s\npkgrel=%s\nupdate=%s\n' "$current" "$pkgver" "$pkgrel" "$update"

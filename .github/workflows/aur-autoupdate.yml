@@ -1,10 +1,17 @@
 name: AUR auto-update
 
-# Every few hours: for each package, compare the AUR version with the latest
-# upstream GitHub release and, when upstream is newer, run the package's own
-# `make sources`, build it, `make test` it, and `make publish` it to the AUR.
-# Run it by hand to update one package, force a version or pkgrel, or try an
-# update without publishing it (dry run).
+# Every few hours: for each package in packages.json, compare the AUR version
+# with the latest upstream GitHub release and, when upstream is newer, run
+# the package's own `make sources`, build it, `make test` it, and
+# `make publish` it to the AUR. Run it by hand to update one package, force a
+# version or pkgrel, or try an update without publishing it (dry run).
+#
+# Three jobs, so that upstream's build code and the AUR key never share a VM:
+#   check    which packages need an update (no secrets)
+#   build    make sources -> patch artifact (uploaded before anything of
+#            upstream's runs), then makepkg, namcap, make test (no secrets)
+#   publish  on a fresh VM: make sources again, check the patch is the one
+#            that was tested, make publish (the only job with the key)
 
 on:
   schedule:
@@ -12,9 +19,10 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: Package to update
+        description: Package to update (pkgver and pkgrel need a single one)
         type: choice
         default: all
+        # keep in step with packages.json
         options:
           - all
           - grafana-alloy-bin
@@ -37,53 +45,59 @@ on:
 permissions:
   contents: read
 
-jobs:
-  update:
-    name: ${{ matrix.pkgname }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    # never two runs publishing the same package at once
-    concurrency:
-      group: aur-${{ matrix.pkgname }}
-      cancel-in-progress: false
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - pkgname: grafana-alloy-bin
-            upstream: grafana/alloy
-          - pkgname: rune-ide
-            upstream: unstablebuild/rune
-          - pkgname: rune-ide-bin
-            upstream: unstablebuild/rune
-          - pkgname: strata-app
-            upstream: Niko1221/Strata
-            # Rust + Node + Python build: needs the disk space back
-            big: true
-    env:
-      PKGNAME: ${{ matrix.pkgname }}
-      WORK_DIR: ${{ github.workspace }}/_work
-    steps:
-      - uses: actions/checkout@v7
+# one run at a time; a newer scheduled run waits instead of overlapping
+concurrency:
+  group: aur-autoupdate
+  cancel-in-progress: false
 
-      - name: Check for a new release
+env:
+  WORK_DIR: ${{ github.workspace }}/_work
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      updates: ${{ steps.check.outputs.updates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for new releases
         id: check
         env:
-          UPSTREAM: ${{ matrix.upstream }}
-          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_PACKAGE: ${{ inputs.package || 'all' }}
           INPUT_PKGVER: ${{ inputs.pkgver }}
           INPUT_PKGREL: ${{ inputs.pkgrel }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$INPUT_PACKAGE" ] && [ "$INPUT_PACKAGE" != all ] && [ "$INPUT_PACKAGE" != "$PKGNAME" ]; then
-            echo "Not selected"
-            echo "update=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          ci/check.sh "$PKGNAME" "$UPSTREAM" "$INPUT_PKGVER" "$INPUT_PKGREL"
+          status=0
+          updates=$(ci/check-all.sh "$INPUT_PACKAGE" "$INPUT_PKGVER" "$INPUT_PKGREL") || status=$?
+          echo "updates=${updates:-[]}" >> "$GITHUB_OUTPUT"
+          echo "Updates: ${updates:-[]}"
+          exit "$status"
+
+  build:
+    needs: check
+    # a failed check of one package still lets the others go ahead
+    if: ${{ !cancelled() && needs.check.outputs.updates != '' && needs.check.outputs.updates != '[]' }}
+    name: build ${{ matrix.pkgname }} ${{ matrix.pkgver }}-${{ matrix.pkgrel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.updates) }}
+    env:
+      PKGNAME: ${{ matrix.pkgname }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free disk space
-        if: steps.check.outputs.update == 'true' && matrix.big
+        if: matrix.big
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
@@ -91,27 +105,98 @@ jobs:
           df -h /
 
       - name: Update sources (make sources)
-        if: steps.check.outputs.update == 'true'
         env:
-          PKGVER: ${{ steps.check.outputs.pkgver }}
-          PKGREL: ${{ steps.check.outputs.pkgrel }}
+          PKGVER: ${{ matrix.pkgver }}
+          PKGREL: ${{ matrix.pkgrel }}
         run: ci/run.sh sources "$PKGNAME" "$PKGVER" "$PKGREL"
 
+      # before the build: what publish compares against is out of its reach
+      - name: Upload the update
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patch-${{ matrix.pkgname }}
+          path: _work/${{ matrix.pkgname }}/sources/
+          retention-days: 14
+
       - name: Build and test (makepkg, namcap, make test)
-        if: steps.check.outputs.update == 'true'
         run: ci/run.sh build "$PKGNAME"
 
-      - name: Upload the update and packages
-        if: always() && steps.check.outputs.update == 'true'
-        uses: actions/upload-artifact@v7
+      - name: Upload the packages
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.pkgname }}-${{ steps.check.outputs.pkgver }}-${{ steps.check.outputs.pkgrel }}
-          path: _work/${{ matrix.pkgname }}/
+          name: packages-${{ matrix.pkgname }}
+          path: _work/${{ matrix.pkgname }}/packages/
           if-no-files-found: ignore
           retention-days: 14
 
+      # tells publish this package passed (the matrix can't depend per package)
+      - name: Mark as tested
+        env:
+          TARGET: ${{ matrix.pkgver }}-${{ matrix.pkgrel }}
+        run: echo "$TARGET" > "${RUNNER_TEMP}/tested"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-${{ matrix.pkgname }}
+          path: ${{ runner.temp }}/tested
+          retention-days: 1
+
+  publish:
+    needs: [check, build]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.check.outputs.updates != '' && needs.check.outputs.updates != '[]' }}
+    name: publish ${{ matrix.pkgname }} ${{ matrix.pkgver }}-${{ matrix.pkgrel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.updates) }}
+    env:
+      PKGNAME: ${{ matrix.pkgname }}
+    steps:
+      - name: Did the build pass?
+        id: tested
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-${{ matrix.pkgname }}
+          path: ${{ runner.temp }}/tested
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tested.outcome == 'success'
+        with:
+          persist-credentials: false
+
+      # the publish VM makes its own update rather than trusting one from the
+      # build VM, then checks it is the one that was built and tested
+      - name: Update sources (make sources)
+        if: steps.tested.outcome == 'success'
+        env:
+          PKGVER: ${{ matrix.pkgver }}
+          PKGREL: ${{ matrix.pkgrel }}
+        run: ci/run.sh sources "$PKGNAME" "$PKGVER" "$PKGREL"
+
+      - name: Download the tested update
+        if: steps.tested.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: patch-${{ matrix.pkgname }}
+          path: ${{ runner.temp }}/tested-patch
+
+      - name: Compare with the tested update
+        if: steps.tested.outcome == 'success'
+        env:
+          TESTED: ${{ runner.temp }}/tested-patch
+        run: |
+          for f in base update.patch; do
+            if ! cmp "$TESTED/$f" "$WORK_DIR/$PKGNAME/sources/$f"; then
+              echo "::error::$f differs from the build's: upstream or the AUR changed since, rerun the workflow"
+              exit 1
+            fi
+          done
+
       - name: Publish to the AUR (make publish)
-        if: steps.check.outputs.update == 'true' && !inputs.dry_run
+        if: steps.tested.outcome == 'success'
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           AUR_GIT_NAME: ${{ vars.AUR_GIT_NAME }}
@@ -121,19 +206,14 @@ jobs:
       - name: Summary
         if: always()
         env:
-          CURRENT: ${{ steps.check.outputs.current }}
-          TARGET: ${{ steps.check.outputs.pkgver }}-${{ steps.check.outputs.pkgrel }}
-          UPDATE: ${{ steps.check.outputs.update }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          TARGET: ${{ matrix.pkgver }}-${{ matrix.pkgrel }}
+          CURRENT: ${{ matrix.current }}
+          TESTED: ${{ steps.tested.outcome }}
           STATUS: ${{ job.status }}
         run: |
-          if [ -z "$CURRENT" ] && [ "$UPDATE" = false ]; then
-            result="not selected"
-          elif [ "$UPDATE" != true ]; then
-            result="up to date (${CURRENT:-check failed})"
-          elif [ "$DRY_RUN" = true ]; then
-            result="${CURRENT} → ${TARGET}: dry run, ${STATUS}"
+          if [ "$TESTED" != success ]; then
+            result="not published: the build or test failed"
           else
-            result="${CURRENT} → ${TARGET}: ${STATUS}"
+            result="${STATUS}"
           fi
-          echo "**${PKGNAME}**: ${result}" >> "$GITHUB_STEP_SUMMARY"
+          echo "**${PKGNAME}** ${CURRENT} → ${TARGET}: ${result}" >> "$GITHUB_STEP_SUMMARY"

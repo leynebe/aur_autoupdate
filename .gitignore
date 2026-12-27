@@ -1,1 +1,8 @@
 _work/
+
+# never commit a key: the README suggests ~/.ssh/aur-autoupdate, these catch a slip
+aur-autoupdate
+aur-autoupdate.pub
+id_*
+*.pem
+*.key

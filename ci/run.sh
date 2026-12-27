@@ -16,7 +16,8 @@ step=${1:?step} pkgname=${2:?pkgname}
 
 ci=$(dirname "$(readlink -f "$0")")
 engine=${CONTAINER_ENGINE:-docker}
-image=${IMAGE:-docker.io/archlinux/archlinux:base-devel}
+# pinned: the publish container holds the AUR key. To move it on, see README
+image=${IMAGE:-docker.io/archlinux/archlinux:base-devel@sha256:d102cfba75dd1761f26586e604200ae35019981b79452744c7b2285b17b5db9c}
 work=${WORK_DIR:-$PWD/_work}/${pkgname}
 mkdir -p "${work}/sources" "${work}/packages"
 

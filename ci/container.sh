@@ -31,7 +31,10 @@ as_builder() { runuser -u builder -- env HOME=/home/builder "$@"; }
 setup() {
     log "Preparing the container"
     sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 8/' /etc/pacman.conf
-    pacman -Syu --noconfirm --needed git openssh pacman-contrib "$@"
+    # the image is pinned and ages: refresh the keyring first, so packages
+    # signed by newer keys still verify
+    pacman -Sy --noconfirm --needed archlinux-keyring
+    pacman -Su --noconfirm --needed git openssh pacman-contrib "$@"
     useradd -m builder
     git config --system --add safe.directory '*'
 }
@@ -112,7 +115,8 @@ publish)
     [ -n "${AUR_SSH_PRIVATE_KEY:-}" ] || { echo "AUR_SSH_PRIVATE_KEY is not set" >&2; exit 1; }
     setup
     install -d -m700 -o builder -g builder /home/builder/.ssh
-    printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur
+    # created 0600, not chmod-ed after the fact
+    (umask 077 && printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur)
     install -m644 "${here}/aur_known_hosts" /home/builder/.ssh/known_hosts
     cat > /home/builder/.ssh/config <<'EOF'
 Host aur.archlinux.org

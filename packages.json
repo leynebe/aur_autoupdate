@@ -1,0 +1,6 @@
+[
+  { "pkgname": "grafana-alloy-bin", "upstream": "grafana/alloy" },
+  { "pkgname": "rune-ide", "upstream": "unstablebuild/rune" },
+  { "pkgname": "rune-ide-bin", "upstream": "unstablebuild/rune" },
+  { "pkgname": "strata-app", "upstream": "Niko1221/Strata", "big": true }
+]
