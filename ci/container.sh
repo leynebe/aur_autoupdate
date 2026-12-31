@@ -34,7 +34,7 @@ setup() {
     # the image is pinned and ages: refresh the keyring first, so packages
     # signed by newer keys still verify
     pacman -Sy --noconfirm --needed archlinux-keyring
-    pacman -Su --noconfirm --needed git openssh pacman-contrib "$@"
+    pacman -Su --noconfirm --needed git openssh pacman-contrib jq "$@"
     useradd -m builder
     git config --system --add safe.directory '*'
 }

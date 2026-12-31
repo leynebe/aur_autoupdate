@@ -108,7 +108,6 @@ jobs:
         env:
           PKGVER: ${{ matrix.pkgver }}
           PKGREL: ${{ matrix.pkgrel }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: ci/run.sh sources "$PKGNAME" "$PKGVER" "$PKGREL"
 
       # before the build: what publish compares against is out of its reach
@@ -175,7 +174,6 @@ jobs:
         env:
           PKGVER: ${{ matrix.pkgver }}
           PKGREL: ${{ matrix.pkgrel }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: ci/run.sh sources "$PKGNAME" "$PKGVER" "$PKGREL"
 
       - name: Download the tested update

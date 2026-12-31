@@ -133,7 +133,6 @@ to the AUR, with `AUR_SSH_PRIVATE_KEY` set in the environment.
   packages are refreshed by `updpkgsums`, but they are not tested.
 - `strata-app` gets the runner's disk space freed first. Its Rust, Node and
   Python build is the slow one.
-- `update-pins.sh` calls the GitHub API without a token. Shared runner IPs
-  can hit the 60 requests/hour limit. If that happens, give it an
-  `Authorization` header when `GITHUB_TOKEN` is set, and pass the token into
-  the `sources` container.
+- `make sources` makes no GitHub API calls, only downloads, so shared runner
+  IPs don't hit the API's 60 requests/hour limit. Only the check job calls
+  the API, with the workflow token.
